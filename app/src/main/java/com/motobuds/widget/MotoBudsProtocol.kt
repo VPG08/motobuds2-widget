@@ -134,4 +134,6 @@ object MotoBudsProtocol {
         }
         return null
     }
+
+    fun bytesToHex(bytes: ByteArray): String = bytes.joinToString(" ") { "%02X".format(it) }
 }
