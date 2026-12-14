@@ -46,7 +46,9 @@ object MotoBudsProtocol {
 
     const val OPCODE_BATTERY_QUERY: Short = 0x0005
     const val OPCODE_BATTERY_NOTIFY: Short = 0x0009
+    const val OPCODE_ANC_READ: Short = 0x0200
     const val OPCODE_NOISE_CONTROL: Short = 0x0201
+    const val OPCODE_ANC_NOTIFY: Short = 0x0204
 
     private val HEAD = byteArrayOf(0x48, 0x45, 0x41, 0x44) // "HEAD"
     private val TAIL = byteArrayOf(0x54, 0x41, 0x49, 0x4C) // "TAIL"
@@ -82,42 +84,54 @@ object MotoBudsProtocol {
 
     fun buildBatteryQueryPacket(): ByteArray = buildPacket(OPCODE_BATTERY_QUERY)
 
-    fun buildNoiseControlPacket(mode: NoiseMode): ByteArray =
-        buildPacket(OPCODE_NOISE_CONTROL, byteArrayOf(mode.modeByte, mode.subModeByte))
+    fun buildAncQueryPacket(): ByteArray = buildPacket(OPCODE_ANC_READ)
 
-    /**
-     * Parses a Moto Buds SPP battery response (opcode 0x0005 or 0x0009).
-     * Frame starts with "HEAD" (4B) + TotalLen (2B) + Opcode (2B BE) + ... + Payload at offset 14.
-     */
-    fun parseBatteryResponse(raw: ByteArray): BudsBattery? {
-        if (raw.size < 22) return null
-        // Find "HEAD" magic in buffer
-        var start = -1
-        for (i in 0..(raw.size - 22)) {
-            if (raw[i] == 0x48.toByte() && raw[i + 1] == 0x45.toByte() &&
-                raw[i + 2] == 0x41.toByte() && raw[i + 3] == 0x44.toByte()
-            ) {
-                start = i
-                break
-            }
-        }
-        if (start < 0) return null
-
-        val opcode = (((raw[start + 6].toInt() and 0xFF) shl 8) or (raw[start + 7].toInt() and 0xFF)).toShort()
-        if (opcode != OPCODE_BATTERY_QUERY && opcode != OPCODE_BATTERY_NOTIFY) return null
-
-        val payloadStart = start + 14
-        val leftRaw = raw.getOrNull(payloadStart)?.toInt()?.and(0x7F)
-        val rightRaw = raw.getOrNull(payloadStart + 1)?.toInt()?.and(0x7F)
-        val caseRaw = raw.getOrNull(payloadStart + 2)?.toInt()?.and(0x7F)
-
-        val l = leftRaw?.takeIf { it in 0..100 }
-        val r = rightRaw?.takeIf { it in 0..100 }
-        val c = caseRaw?.takeIf { it in 0..100 }
-        if (l == null && r == null && c == null) return null
-        return BudsBattery(left = l, right = r, caseLevel = c)
+    fun buildNoiseControlPacket(mode: NoiseMode): ByteArray {
+        val payload = byteArrayOf(mode.modeByte, mode.subModeByte)
+        return buildPacket(OPCODE_NOISE_CONTROL, payload)
     }
 
-    fun bytesToHex(bytes: ByteArray): String =
-        bytes.joinToString(" ") { "%02X".format(it) }
+    fun parseBatteryResponse(raw: ByteArray): BudsBattery? {
+        var i = 0
+        while (i <= raw.size - 17) {
+            if (raw[i] == HEAD[0] && raw[i + 1] == HEAD[1] && raw[i + 2] == HEAD[2] && raw[i + 3] == HEAD[3]) {
+                val opcode = ((raw[i + 6].toInt() and 0xFF) shl 8) or (raw[i + 7].toInt() and 0xFF)
+                if (opcode == 0x0005 || opcode == 0x0009) {
+                    val leftRaw = raw[i + 14].toInt() and 0xFF
+                    val rightRaw = raw[i + 15].toInt() and 0xFF
+                    val caseRaw = raw[i + 16].toInt() and 0xFF
+                    val left = if (leftRaw in 0..100) leftRaw else null
+                    val right = if (rightRaw in 0..100) rightRaw else null
+                    val caseLevel = if (caseRaw in 0..100) caseRaw else null
+                    if (left != null || right != null || caseLevel != null) {
+                        return BudsBattery(left = left, right = right, caseLevel = caseLevel)
+                    }
+                }
+            }
+            i++
+        }
+        return null
+    }
+
+    fun parseAncResponse(raw: ByteArray): NoiseMode? {
+        var i = 0
+        while (i <= raw.size - 16) {
+            if (raw[i] == HEAD[0] && raw[i + 1] == HEAD[1] && raw[i + 2] == HEAD[2] && raw[i + 3] == HEAD[3]) {
+                val opcode = ((raw[i + 6].toInt() and 0xFF) shl 8) or (raw[i + 7].toInt() and 0xFF)
+                if (opcode == 0x0200 || opcode == 0x0204) {
+                    val mode = raw[i + 14].toInt() and 0xFF
+                    val subMode = raw[i + 15].toInt() and 0xFF
+                    return when {
+                        mode == 0x00 -> NoiseMode.OFF
+                        mode == 0x02 -> NoiseMode.TRANSPARENCY
+                        mode == 0x01 && subMode == 0x03 -> NoiseMode.ADAPTIVE
+                        mode == 0x01 -> NoiseMode.ANC
+                        else -> null
+                    }
+                }
+            }
+            i++
+        }
+        return null
+    }
 }
