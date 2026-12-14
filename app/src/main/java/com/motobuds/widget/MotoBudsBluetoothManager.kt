@@ -53,7 +53,7 @@ class MotoBudsBluetoothManager(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    private fun openRfcommSocket(device: BluetoothDevice, log: StringBuilder): BluetoothSocket? {
+    fun openRfcommSocketPublic(device: BluetoothDevice, log: StringBuilder = StringBuilder()): BluetoothSocket? {
         val uuids = candidateUuids(device)
         log.appendLine("Candidate UUIDs: ${uuids.joinToString()}")
         for (uuid in uuids) {
@@ -67,6 +67,11 @@ class MotoBudsBluetoothManager(private val context: Context) {
             }
         }
         return null
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openRfcommSocket(device: BluetoothDevice, log: StringBuilder): BluetoothSocket? {
+        return openRfcommSocketPublic(device, log)
     }
 
     @SuppressLint("MissingPermission")
@@ -85,39 +90,32 @@ class MotoBudsBluetoothManager(private val context: Context) {
                 val input = sock.inputStream
 
                 val packet = MotoBudsProtocol.buildNoiseControlPacket(mode)
-                log.appendLine("TX (${mode.label}): ${MotoBudsProtocol.bytesToHex(packet)}")
                 out.write(packet)
                 out.flush()
+                log.appendLine("TX (${mode.label}): ${MotoBudsProtocol.bytesToHex(packet)}")
 
-                Thread.sleep(150)
-                val rxBuf = ByteArray(128)
-                val readCount = if (input.available() > 0) input.read(rxBuf) else 0
-                if (readCount > 0) {
-                    log.appendLine("RX: ${MotoBudsProtocol.bytesToHex(rxBuf.copyOf(readCount))}")
-                }
-
-                // Also query battery on the same open socket
                 val battPkt = MotoBudsProtocol.buildBatteryQueryPacket()
                 out.write(battPkt)
                 out.flush()
-                Thread.sleep(150)
-                val bRead = if (input.available() > 0) input.read(rxBuf) else 0
-                val parsedBatt = if (bRead > 0) {
-                    val bBytes = rxBuf.copyOf(bRead)
-                    log.appendLine("RX Batt: ${MotoBudsProtocol.bytesToHex(bBytes)}")
-                    MotoBudsProtocol.parseBatteryResponse(bBytes)
-                } else null
+                log.appendLine("TX (Battery): ${MotoBudsProtocol.bytesToHex(battPkt)}")
 
-                BtOperationResult(
-                    success = true,
-                    deviceName = device.name ?: "Moto Buds 2",
-                    battery = parsedBatt ?: BudsBattery(fallbackCombined = fallback),
-                    activeMode = mode,
-                    debugLog = log.toString()
-                )
+                Thread.sleep(250)
+                var parsedBattery: BudsBattery? = null
+                if (input.available() > 0) {
+                    val buf = ByteArray(512)
+                    val read = input.read(buf)
+                    if (read > 0) {
+                        val resp = buf.copyOf(read)
+                        log.appendLine("RX: ${MotoBudsProtocol.bytesToHex(resp)}")
+                        parsedBattery = MotoBudsProtocol.parseBatteryResponse(resp)
+                    }
+                }
+
+                val finalBattery = parsedBattery ?: BudsBattery(fallbackCombined = fallback)
+                BtOperationResult(true, device.name ?: "Moto Buds 2", finalBattery, activeMode = mode, debugLog = log.toString())
             }
-        } catch (e: Exception) {
-            log.appendLine("Error: ${e.message}")
+        } catch (e: IOException) {
+            log.appendLine("RFCOMM I/O Error: ${e.message}")
             BtOperationResult(false, device.name ?: "Moto Buds 2", BudsBattery(fallbackCombined = fallback), debugLog = log.toString())
         }
     }
@@ -126,43 +124,56 @@ class MotoBudsBluetoothManager(private val context: Context) {
     fun refreshBattery(): BtOperationResult {
         val log = StringBuilder()
         val device = findPairedMotoBuds()
-            ?: return BtOperationResult(false, "Moto Buds 2 (Offline)", BudsBattery(), debugLog = "No paired Moto Buds found.")
+            ?: return BtOperationResult(false, "Moto Buds 2 (Not Paired)", BudsBattery(), debugLog = "No paired Moto Buds found.")
 
         val fallback = readSystemBatteryFallback(device)
         val socket = openRfcommSocket(device, log)
-            ?: return BtOperationResult(
-                success = fallback != null,
-                deviceName = device.name ?: "Moto Buds 2",
-                battery = BudsBattery(fallbackCombined = fallback),
-                debugLog = log.toString()
-            )
+            ?: return BtOperationResult(false, device.name ?: "Moto Buds 2", BudsBattery(fallbackCombined = fallback), debugLog = log.toString())
 
         return try {
             socket.use { sock ->
                 val out = sock.outputStream
                 val input = sock.inputStream
+
                 val pkt = MotoBudsProtocol.buildBatteryQueryPacket()
-                log.appendLine("TX Batt: ${MotoBudsProtocol.bytesToHex(pkt)}")
                 out.write(pkt)
                 out.flush()
-                Thread.sleep(180)
-                val rxBuf = ByteArray(128)
-                val count = if (input.available() > 0) input.read(rxBuf) else 0
-                val parsed = if (count > 0) {
-                    val bytes = rxBuf.copyOf(count)
-                    log.appendLine("RX Batt: ${MotoBudsProtocol.bytesToHex(bytes)}")
-                    MotoBudsProtocol.parseBatteryResponse(bytes)
-                } else null
+                log.appendLine("TX (Battery): ${MotoBudsProtocol.bytesToHex(pkt)}")
 
-                BtOperationResult(
-                    success = true,
-                    deviceName = device.name ?: "Moto Buds 2",
-                    battery = parsed ?: BudsBattery(fallbackCombined = fallback),
-                    debugLog = log.toString()
-                )
+                val ancPkt = MotoBudsProtocol.buildAncQueryPacket()
+                out.write(ancPkt)
+                out.flush()
+                log.appendLine("TX (ANC): ${MotoBudsProtocol.bytesToHex(ancPkt)}")
+
+                Thread.sleep(300)
+                var parsedBattery: BudsBattery? = null
+                var parsedMode: NoiseMode? = null
+                val buf = ByteArray(1024)
+                var attempts = 0
+                while (attempts < 4 && (parsedBattery == null || parsedMode == null)) {
+                    if (input.available() > 0) {
+                        val read = input.read(buf)
+                        if (read > 0) {
+                            val resp = buf.copyOf(read)
+                            log.appendLine("RX: ${MotoBudsProtocol.bytesToHex(resp)}")
+                            if (parsedBattery == null) {
+                                parsedBattery = MotoBudsProtocol.parseBatteryResponse(resp)
+                            }
+                            if (parsedMode == null) {
+                                parsedMode = MotoBudsProtocol.parseAncResponse(resp)
+                            }
+                        }
+                    } else {
+                        Thread.sleep(150)
+                    }
+                    attempts++
+                }
+
+                val finalBattery = parsedBattery ?: BudsBattery(fallbackCombined = fallback)
+                BtOperationResult(true, device.name ?: "Moto Buds 2", finalBattery, activeMode = parsedMode, debugLog = log.toString())
             }
-        } catch (e: Exception) {
-            log.appendLine("Error: ${e.message}")
+        } catch (e: IOException) {
+            log.appendLine("RFCOMM I/O Error: ${e.message}")
             BtOperationResult(false, device.name ?: "Moto Buds 2", BudsBattery(fallbackCombined = fallback), debugLog = log.toString())
         }
     }
