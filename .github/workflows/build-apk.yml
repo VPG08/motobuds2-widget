@@ -14,26 +14,6 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
-      - name: Organize Android project structure
-        run: |
-          mkdir -p app/src/main/java/com/motobuds/widget
-          mkdir -p app/src/main/res/layout
-          mkdir -p app/src/main/res/drawable
-          mkdir -p app/src/main/res/values
-          mkdir -p app/src/main/res/xml
-          mv *.kt app/src/main/java/com/motobuds/widget/
-          mv AndroidManifest.xml app/src/main/
-          mv activity_main.xml widget_motobuds.xml app/src/main/res/layout/
-          mv ic_buds_launcher.xml pill_active.xml pill_inactive.xml widget_bg.xml app/src/main/res/drawable/
-          mv themes.xml app/src/main/res/values/
-          mv motobuds_widget_info.xml app/src/main/res/xml/
-          mv build.gradle.kts app/build.gradle.kts
-          cat <<'EOF' > build.gradle.kts
-          plugins {
-              id("com.android.application") version "8.5.2" apply false
-              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
-          }
-          EOF
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
