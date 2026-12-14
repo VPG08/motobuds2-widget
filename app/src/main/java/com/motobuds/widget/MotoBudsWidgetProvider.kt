@@ -45,6 +45,26 @@ class MotoBudsWidgetProvider : AppWidgetProvider() {
             prefs.apply()
         }
 
+        fun saveState(
+            context: Context,
+            deviceName: String,
+            batteryText: String,
+            activeMode: NoiseMode?,
+            battLeft: Int?,
+            battCase: Int?,
+            battRight: Int?
+        ) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            prefs.putString("name", deviceName)
+            prefs.putString("batt", batteryText)
+            val fallback = Regex("(\\d+)%").find(batteryText)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            prefs.putString("batt_left", battLeft?.let { "L $it%" } ?: fallback?.let { "L $it%" } ?: "L --%")
+            prefs.putString("batt_case", battCase?.let { "Case $it%" } ?: "Case --%")
+            prefs.putString("batt_right", battRight?.let { "R $it%" } ?: fallback?.let { "R $it%" } ?: "R --%")
+            if (activeMode != null) prefs.putString("mode", activeMode.name)
+            prefs.apply()
+        }
+
         fun updateAllWidgets(context: Context) {
             val mgr = AppWidgetManager.getInstance(context)
             val ids = mgr.getAppWidgetIds(ComponentName(context, MotoBudsWidgetProvider::class.java))
